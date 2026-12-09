@@ -8,12 +8,16 @@ public class AdGemDemoController : MonoBehaviour
 {
 	[SerializeField] private AdGemDemoLogger logger;
 	[SerializeField] private Button showOfferwallButton;
+	[SerializeField] private string appId = "1";
 
 	private void Start()
 	{
 		showOfferwallButton.onClick.AddListener(OnShowOfferwallClicked);
 
-		BindAdGemCallbacks();
+		BindAdGemEvents();
+
+		// You have to initialize the SDK before anything else.
+		AdGem.Initialize(new AdGemConfig(appId));
 
 		// You have to set the player metadata before showing offerwall.
 		SetPlayerMetadata();
@@ -21,27 +25,27 @@ public class AdGemDemoController : MonoBehaviour
 
 	private void OnDestroy()
 	{
-		UnBindAdGemCallbacks();
+		UnbindAdGemEvents();
 	}
 
-	private void BindAdGemCallbacks()
+	private void BindAdGemEvents()
 	{
-		var callbackDelegate = AdGem.OfferwallCallback;
-		callbackDelegate.OnLoadingStarted.AddListener(OnOfferwallLoadingStarted);
-		callbackDelegate.OnLoadingFinished.AddListener(OnOfferwallLoadingFinished);
-		callbackDelegate.OnLoadingFailed.AddListener(OnOfferwallLoadingFailed);
-		callbackDelegate.OnRewardReceived.AddListener(OnOfferwallRewardReceived);
-		callbackDelegate.OnClosed.AddListener(OnOfferwallClosed);
+		var events = AdGem.Events;
+		events.OnOpened.AddListener(OnOfferwallOpened);
+		events.OnClosed.AddListener(OnOfferwallClosed);
+		events.OnFailed.AddListener(OnOfferwallFailed);
+		events.OnRewardReceived.AddListener(OnRewardReceived);
+		events.OnSessionFailed.AddListener(OnSessionFailed);
 	}
 
-	private void UnBindAdGemCallbacks()
+	private void UnbindAdGemEvents()
 	{
-		var callbackDelegate = AdGem.OfferwallCallback;
-		callbackDelegate.OnLoadingStarted.RemoveListener(OnOfferwallLoadingStarted);
-		callbackDelegate.OnLoadingFinished.RemoveListener(OnOfferwallLoadingFinished);
-		callbackDelegate.OnLoadingFailed.RemoveListener(OnOfferwallLoadingFailed);
-		callbackDelegate.OnRewardReceived.RemoveListener(OnOfferwallRewardReceived);
-		callbackDelegate.OnClosed.RemoveListener(OnOfferwallClosed);
+		var events = AdGem.Events;
+		events.OnOpened.RemoveListener(OnOfferwallOpened);
+		events.OnClosed.RemoveListener(OnOfferwallClosed);
+		events.OnFailed.RemoveListener(OnOfferwallFailed);
+		events.OnRewardReceived.RemoveListener(OnRewardReceived);
+		events.OnSessionFailed.RemoveListener(OnSessionFailed);
 	}
 
 	private void SetPlayerMetadata()
@@ -77,28 +81,29 @@ public class AdGemDemoController : MonoBehaviour
 		AdGem.ShowOfferwall();
 	}
 
-	private void OnOfferwallLoadingStarted()
+	private void OnOfferwallOpened()
 	{
-		logger.LogMessage("Offerwall Loading Started.");
-	}
-
-	private void OnOfferwallLoadingFinished()
-	{
-		logger.LogMessage("Offerwall Loading Finished.");
-	}
-
-	private void OnOfferwallLoadingFailed(string error)
-	{
-		logger.LogError("Offerwall Loading Error: " + error);
-	}
-
-	private void OnOfferwallRewardReceived(int amount)
-	{
-		logger.LogMessage("Offerwall Reward Received: " + amount);
+		logger.LogMessage("Offerwall Opened.");
 	}
 
 	private void OnOfferwallClosed()
 	{
 		logger.LogMessage("Offerwall Closed.");
+	}
+
+	private void OnOfferwallFailed(AdGemError error)
+	{
+		logger.LogError($"Offerwall Failed: {error.Type}: {error.Message}");
+	}
+
+	private void OnRewardReceived(AdGemReward reward)
+	{
+		logger.LogMessage($"Reward Received: {reward.Amount} for campaign {reward.CampaignId} " +
+		                  $"(via {reward.Source}, ref {reward.RewardRef})");
+	}
+
+	private void OnSessionFailed(AdGemError error)
+	{
+		logger.LogError($"Session Failed: {error.Message}");
 	}
 }

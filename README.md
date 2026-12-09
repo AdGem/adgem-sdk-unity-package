@@ -5,7 +5,7 @@ The AdGem SDK for the Unity Package Manager.
 
 - You must have an active [AdGem account](https://dashboard.adgem.com/register)
 - You must add your App to your [account](https://dashboard.adgem.com/publisher/apps)
-- The AdGem Unity SDK is compatible with apps built in  **Unity 2020 and higher**
+- The AdGem Unity SDK is compatible with apps built in **Unity 2021.3 and higher**
 
 ## Integration
 
@@ -14,24 +14,40 @@ The AdGem SDK for the Unity Package Manager.
 Install the AdGem Unity SDK package via the [Unity Package Manager using the following Git URL](https://docs.unity3d.com/Manual/upm-ui-giturl.html):
 
 ```
-https://github.com/AdGem/adgem-sdk-unity-package.git#1.6.14
+https://github.com/AdGem/adgem-sdk-unity-package.git#2.0.0
 ```
 
 In the Editor, you can access the Package Manager window through the **Window > Package Manager** menu.
 
-### Setup the External Dependency Manager for Unity
+### Requirements
 
-In order to resolve Android/iOS AdGem Unity SDK dependencies the [External Dependency Manager for Unity](https://github.com/googlesamples/unity-jar-resolver) has to be installed in your project.
+- Unity 2021.3 or newer
+- iOS 15.0 or newer
+- Xcode 26 or newer, to build for iOS
+- Android minSdk 23 or newer
 
-### Configure the AdGem Unity SDK
-
-Set AdGem app ID from the AdGem publisher dashboard in **Window > AdGem** settings menu.
+The AdGem Unity SDK declares its native dependencies itself during the build, so no additional setup
+is required. On Android, `com.adgem:adgem-android` is added to the generated Gradle project and
+resolved from Maven Central. On iOS, the [AdGem iOS SDK Swift Package](https://github.com/AdGem/ios-sdk-package)
+is added to the generated Xcode project and resolved by Xcode.
 
 ## Usage
 
 All communication with the AdGem Unity SDK happens via the `AdGem` class.
 
 _Please note there is no need to store instance of AdGem globally. The SDK will cache its instance on a first call and will always return the same one for all subsequent calls to AdGem_
+
+### Initialize the SDK
+
+Call `AdGem.Initialize` once, as early as you can, with the App ID from your
+[AdGem publisher dashboard](https://dashboard.adgem.com/publisher/apps). Nothing else works until
+you do.
+
+```csharp
+AdGem.Initialize(new AdGemConfig("your-app-id"));
+```
+
+Upgrading from 1.x? See [MIGRATION.md](MIGRATION.md).
 
 ### Set the Player Id _(the unique identifier for a user)_
 
@@ -51,65 +67,74 @@ var metadata = new PlayerMetadata("playerID-123")
 AdGem.SetPlayerMetaData(metadata);
 ```
 
-### Register the AdGem Offer Wall Callbacks
+The player can be set later than initialization — after login, for example.
 
-The AdGem Unity SDK provides callbacks that notify when offer wall internal state changes which may be registered through the instance of `AdGem.OfferwallCallback`.
+### Listen for AdGem Events
+
+The SDK reports what happens to the offer wall, and every reward, through `AdGem.Events`. Add your listeners before calling `AdGem.ShowOfferwall()`.
 
 ```csharp
-var callback = AdGem.OfferwallCallback;
+var events = AdGem.Events;
 
-callback.OnLoadingStarted.AddListener(() =>
+events.OnOpened.AddListener(() =>
 {
-    // Notifies that the offer wall loading has started
+    // The offer wall is in front of the player. Pause audio, timers and gameplay.
 });
-callback.OnLoadingFinished.AddListener(() =>
+events.OnClosed.AddListener(() =>
 {
-    // Notifies that the offer wall has been loaded.
+    // The offer wall is gone, whatever closed it. Resume the game.
 });
-callback.OnLoadingFailed.AddListener(error =>
+events.OnFailed.AddListener(error =>
 {
-    // Notifies that the offer wall has failed to load.
+    // The offer wall could not be shown. error.Type is one of NotInitialized, NotReady,
+    // OfferwallUnavailable or Internal.
+    Debug.LogError($"{error.Type}: {error.Message}");
 });
-callback.OnRewardReceived.AddListener(amount =>
+events.OnRewardReceived.AddListener(reward =>
 {
-    // Notifies that the user has completed an action and should be rewarded with a specified virtual currency amount.
+    // The player completed an offer. Grant reward.Amount of your virtual currency.
 });
-callback.OnClosed.AddListener(() =>
+events.OnSessionFailed.AddListener(error =>
 {
-    // Notifies that the offer wall was closed.
+    // The SDK could not reach AdGem and stopped retrying.
 });
 ```
 
-Once registered, a callback will be used to deliver offer wall updates.
+`OnRewardReceived` carries an `AdGemReward`:
 
-Keep in mind that it is the caller’s responsibility to unregister callabcks. For example, if callbacks were registered in MonoBehavior's `Start()` then they must be unregistered in corresponding `OnDestroy()` call.
+| Property | |
+|---|---|
+| `Amount` | How much virtual currency to grant. |
+| `CampaignId` | The offer the reward is for. |
+| `PlayerId` | The player it was issued to. |
+| `Signature` | What to match a server postback against. Compare the Base64-decoded bytes, not the string. |
+| `RewardRef` | A short handle from the SDK's diagnostics. Quote it in a support ticket. |
+| `Source` | `Bridge` if the offer wall reported it, `Poll` if the SDK found it by checking with AdGem. |
+
+Rewards can arrive after `OnClosed`: the SDK keeps checking for completed offers for a while after the wall closes, so keep your reward handling in place.
+
+Events are raised on Unity's main thread, so listeners can touch the scene and call back into `AdGem` — `AdGem.Close()` from `OnRewardReceived`, for example — without dispatching of their own.
+
+Listeners stay registered until you remove them, including across `AdGem.Close()`. If you add them in a MonoBehaviour's `Start()`, remove them in its `OnDestroy()`:
 
 ```csharp
 public class AdGemDemoController : MonoBehaviour
 {
     private void Start()
-	{
+    {
         ...
-        var callbackDelegate = AdGem.OfferwallCallback;
-		callbackDelegate.OnLoadingStarted.AddListener(OnOfferwallLoadingStarted);
-		callbackDelegate.OnLoadingFinished.AddListener(OnOfferwallLoadingFinished);
-		callbackDelegate.OnLoadingFailed.AddListener(OnOfferwallLoadingFailed);
-		callbackDelegate.OnRewardReceived.AddListener(OnOfferwallRewardReceived);
-		callbackDelegate.OnClosed.AddListener(OnOfferwallClosed);
+        AdGem.Events.OnRewardReceived.AddListener(OnRewardReceived);
+        AdGem.Events.OnClosed.AddListener(OnOfferwallClosed);
         ...
-	}
+    }
 
-	private void OnDestroy()
-	{
+    private void OnDestroy()
+    {
         ...
-		var callbackDelegate = AdGem.OfferwallCallback;
-		callbackDelegate.OnLoadingStarted.RemoveListener(OnOfferwallLoadingStarted);
-		callbackDelegate.OnLoadingFinished.RemoveListener(OnOfferwallLoadingFinished);
-		callbackDelegate.OnLoadingFailed.RemoveListener(OnOfferwallLoadingFailed);
-		callbackDelegate.OnRewardReceived.RemoveListener(OnOfferwallRewardReceived);
-		callbackDelegate.OnClosed.RemoveListener(OnOfferwallClosed);
+        AdGem.Events.OnRewardReceived.RemoveListener(OnRewardReceived);
+        AdGem.Events.OnClosed.RemoveListener(OnOfferwallClosed);
         ...
-	}
+    }
 }
 ```
 
@@ -119,6 +144,15 @@ Use the `AdGem` class to show Offer Wall in your project:
 
 ```csharp
 AdGem.ShowOfferwall()
+```
+
+### Shut the SDK Down
+
+`AdGem.Close()` tears the SDK down and dismisses the offer wall if it is showing. Afterwards both
+`Initialize` and `SetPlayerMetaData` have to be called again.
+
+```csharp
+AdGem.Close()
 ```
 
 ### Optional Parameters

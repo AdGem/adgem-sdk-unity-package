@@ -1,11 +1,16 @@
 #import "AdGemSdk/AdGemSdk-Swift.h"
 
-@interface AdGemOfferwallDelegate : NSObject <AdGemDelegate>
+/// The bridge's one receiver for the SDK. AdGemEventListener reports the wall opening and closing,
+/// rewards and a failed session; AdGemDelegate is used only for why the wall could not be shown,
+/// which no event carries.
+@interface AdGemOfferwallDelegate : NSObject <AdGemDelegate, AdGemEventListener>
 
-@property(nonatomic, copy) void (^onOfferwallLoadingStarted)();
-@property(nonatomic, copy) void (^onOfferwallLoadingFinished)();
-@property(nonatomic, copy) void (^onOfferwallLoadingFailedWithError)(NSString* error);
-@property(nonatomic, copy) void (^onOfferwallRewardReceived)(int amount);
-@property(nonatomic, copy) void (^onOfferwallClosed)();
+@property(nonatomic, copy) void (^onOfferwallFailed)(NSInteger code, NSString *message);
+@property(nonatomic, copy) void (^onOfferwallOpened)(void);
+@property(nonatomic, copy) void (^onOfferwallClosed)(void);
+@property(nonatomic, copy) void (^onSessionFailed)(NSInteger code, NSString *message);
+@property(nonatomic, copy) void (^onRewardReceived)(NSInteger amount, long long campaignId, NSString *user,
+                                                    NSString *signature, NSString *rewardRef,
+                                                    NSString *source);
 
 @end

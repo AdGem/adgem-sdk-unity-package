@@ -14,23 +14,26 @@ namespace AdGemUnity.Runtime
 
 		private const string TAG = nameof(AdGemAsyncCallbackHelper);
 
-		public static AdGemAsyncCallbackHelper Instance
+		/// <summary>
+		/// Creates the pump. Must be called from the Unity thread, since creating a GameObject anywhere
+		/// else is illegal and <see cref="Queue"/> runs on a platform thread.
+		/// </summary>
+		internal static void EnsureCreated()
 		{
-			get
-			{
-				if (_instance != null)
-					return _instance;
+			if (_instance != null)
+				return;
 
-				_instance = new GameObject(nameof(AdGemAsyncCallbackHelper))
-					.AddComponent<AdGemAsyncCallbackHelper>();
+			_instance = new GameObject(nameof(AdGemAsyncCallbackHelper))
+				.AddComponent<AdGemAsyncCallbackHelper>();
 
-				DontDestroyOnLoad(_instance.gameObject);
-
-				return _instance;
-			}
+			DontDestroyOnLoad(_instance.gameObject);
 		}
 
-		public void Queue(Action? action)
+		/// <summary>
+		/// Hands work to the Unity thread. Safe to call from any thread, but only once
+		/// <see cref="EnsureCreated"/> has run — anything queued before that is dropped.
+		/// </summary>
+		internal static void Queue(Action? action)
 		{
 			if (action == null)
 			{
@@ -38,15 +41,16 @@ namespace AdGemUnity.Runtime
 				return;
 			}
 
-			if (_instance == null)
+			var instance = _instance;
+			if (instance == null)
 			{
 				Debug.LogWarning($"{TAG} Instance is null. Will not queue action.");
 				return;
 			}
 
-			lock (_instance._queueLock)
+			lock (instance._queueLock)
 			{
-				_instance._queuedActions.Add(action);
+				instance._queuedActions.Add(action);
 			}
 		}
 
@@ -57,7 +61,16 @@ namespace AdGemUnity.Runtime
 			{
 				var action = _executingActions[0];
 				_executingActions.RemoveAt(0);
-				action();
+
+				// One listener throwing must not hold up the callbacks queued behind it.
+				try
+				{
+					action();
+				}
+				catch (Exception e)
+				{
+					Debug.LogException(e);
+				}
 			}
 		}
 

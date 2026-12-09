@@ -7,71 +7,83 @@ namespace AdGemUnity.Runtime
 {
 	internal static class IosUtils
 	{
-		internal static IntPtr GetPointer(this object obj)
-		{
-			return obj == null ? IntPtr.Zero : GCHandle.ToIntPtr(GCHandle.Alloc(obj));
-		}
+		internal delegate void ActionVoidCallbackDelegate(IntPtr actionPtr);
 
-		private static T Cast<T>(this IntPtr instancePtr)
-		{
-			var instanceHandle = GCHandle.FromIntPtr(instancePtr);
-			if (!(instanceHandle.Target is T castedTarget))
-			{
-				throw new InvalidCastException("Failed to cast IntPtr");
-			}
+		internal delegate void ActionErrorCallbackDelegate(IntPtr actionPtr, int code, string message);
 
-			return castedTarget;
-		}
+		internal delegate void ActionRewardCallbackDelegate(IntPtr actionPtr, int amount, long campaignId,
+			string user, string signature, string rewardRef, string source);
 
 		[MonoPInvokeCallback(typeof(ActionVoidCallbackDelegate))]
 		internal static void ActionVoidCallback(IntPtr actionPtr)
 		{
 			if (Debug.isDebugBuild)
-			{
-				Debug.Log("ActionVoidCallback");
-			}
+				Debug.Log("[AdGem] ActionVoidCallback");
 
-			if (actionPtr != IntPtr.Zero)
-			{
-				var action = actionPtr.Cast<Action>();
-				action();
-			}
+			var action = Resolve<Action>(actionPtr);
+			if (action == null)
+				return;
+
+			Guard(() => action());
 		}
 
-		[MonoPInvokeCallback(typeof(ActionStringCallbackDelegate))]
-		internal static void ActionStringCallback(IntPtr actionPtr, string data)
+		[MonoPInvokeCallback(typeof(ActionErrorCallbackDelegate))]
+		internal static void ActionErrorCallback(IntPtr actionPtr, int code, string message)
 		{
 			if (Debug.isDebugBuild)
-			{
-				Debug.Log("ActionStringCallback: " + data);
-			}
+				Debug.Log($"[AdGem] ActionErrorCallback: {code} {message}");
 
-			if (actionPtr != IntPtr.Zero)
-			{
-				var action = actionPtr.Cast<Action<string>>();
-				action(data);
-			}
+			var action = Resolve<Action<int, string>>(actionPtr);
+			if (action == null)
+				return;
+
+			Guard(() => action(code, message));
 		}
 
-		[MonoPInvokeCallback(typeof(ActionIntCallbackDelegate))]
-		internal static void ActionIntCallback(IntPtr actionPtr, int data)
+		[MonoPInvokeCallback(typeof(ActionRewardCallbackDelegate))]
+		internal static void ActionRewardCallback(IntPtr actionPtr, int amount, long campaignId, string user,
+			string signature, string rewardRef, string source)
 		{
-			if (Debug.isDebugBuild)
-			{
-				Debug.Log("ActionIntCallback: " + data);
-			}
+			var reward = new AdGemReward(amount, campaignId, user, signature, rewardRef,
+				AdGemReward.ToSource(source));
 
-			if (actionPtr != IntPtr.Zero)
+			if (Debug.isDebugBuild)
+				Debug.Log($"[AdGem] ActionRewardCallback: {reward}");
+
+			var action = Resolve<Action<AdGemReward>>(actionPtr);
+			if (action == null)
+				return;
+
+			Guard(() => action(reward));
+		}
+
+		/// <summary>
+		/// Runs work a native caller is waiting on. The work only queues the callback, but an exception
+		/// unwinding into Objective-C is undefined behaviour, so nothing leaves this frame.
+		/// </summary>
+		private static void Guard(Action work)
+		{
+			try
 			{
-				var action = actionPtr.Cast<Action<int>>();
-				action(data);
+				work();
+			}
+			catch (Exception e)
+			{
+				Debug.LogException(e);
 			}
 		}
 
-		internal delegate void ActionVoidCallbackDelegate(IntPtr actionPtr);
+		private static T Resolve<T>(IntPtr actionPtr) where T : class
+		{
+			if (actionPtr == IntPtr.Zero)
+				return null;
 
-		internal delegate void ActionStringCallbackDelegate(IntPtr actionPtr, string data);
+			var target = GCHandle.FromIntPtr(actionPtr).Target;
+			if (target is T action)
+				return action;
 
-		internal delegate void ActionIntCallbackDelegate(IntPtr actionPtr, int data);
+			Debug.LogError($"[AdGem] Native callback pointer did not resolve to {typeof(T)}.");
+			return null;
+		}
 	}
 }

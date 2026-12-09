@@ -1,7 +1,6 @@
 ﻿using System;
 using System.IO;
-using System.Text;
-using System.Xml;
+using System.Text.RegularExpressions;
 using JetBrains.Annotations;
 using UnityEditor;
 using UnityEditor.Android;
@@ -19,22 +18,48 @@ namespace AdGemUnity.Editor
 
 		public int callbackOrder { get; } = CALLBACK_ORDER;
 
-		private const string NODE_NAME = "meta-data";
-		private const string NAME_VALUE = "com.adgem.Config";
-		private const string RESOURCE_VALUE = "@xml/adgem_config";
+		private const string ADGEM_ANDROID_SDK_COORDINATE = "com.adgem:adgem-android";
+		private const string ADGEM_ANDROID_SDK_VERSION = "6.1.0";
+
+		private const string PROGUARD_FILE_NAME = "proguard-unity.txt";
+
+		/// <summary>
+		/// Identifies rules this callback wrote. Bump it whenever PROGUARD_RULES changes, so that a
+		/// re-export over a directory holding an older set replaces them.
+		/// </summary>
+		private const string PROGUARD_RULES_MARKER = "# AdGem Unity package keep rules (v3)";
+
+		private static readonly string[] PROGUARD_RULES =
+		{
+			PROGUARD_RULES_MARKER,
+			"# The AdGem Unity package reaches the SDK's public API by name, over JNI, so R8 cannot see",
+			"# those references. The SDK's own consumer rules only keep its internal package.",
+			"-keep class com.adgem.android.AdGem { *; }",
+			"-keep class com.adgem.android.AdGemConfig { *; }",
+			"-keep class com.adgem.android.AdGemConfig$Builder { *; }",
+			"-keep class com.adgem.android.AdGemError { *; }",
+			"-keep class com.adgem.android.AdGemError$Kind { *; }",
+			"-keep interface com.adgem.android.OfferwallCallback { *; }",
+			"-keep interface com.adgem.android.OfferwallEventListener { *; }",
+			"-keep class com.adgem.android.OfferwallEvent { *; }",
+			"-keep class com.adgem.android.OfferwallEvent$Kind { *; }",
+			"-keep class com.adgem.android.PlayerMetadata { *; }",
+			"-keep class com.adgem.android.PlayerMetadata$* { *; }"
+		};
+
+		private const string ADGEM_IOS_SDK_PACKAGE_URL = "https://github.com/AdGem/ios-sdk-package.git";
+		private const string ADGEM_IOS_SDK_PACKAGE_PRODUCT = "AdGem";
+		private const string ADGEM_IOS_SDK_PACKAGE_VERSION = "3.6.0";
 
 		public void OnPostGenerateGradleAndroidProject(string path)
 		{
 			try
 			{
-				if (!ModifyManifest(path))
+				if (!AddSdkDependency(path))
 					Debug.LogError("AdGem SDK will not work correctly.");
 
-				var settings = AdGemSettings.GetInstance();
-				if (settings.AppId < 1)
-					Debug.LogError("App ID is not set in the AdGem Settings. AdGem SDK will not work correctly.");
-
-				SaveConfigXml(path, settings);
+				if (!AddProguardRules(path))
+					Debug.LogError("AdGem SDK will not work correctly in minified builds.");
 			}
 			catch (Exception e)
 			{
@@ -43,99 +68,79 @@ namespace AdGemUnity.Editor
 			}
 		}
 
-		private bool ModifyManifest(string path)
+		/// <summary>
+		/// Declares the AdGem Android SDK in the generated Gradle project so that Gradle resolves it, and its
+		/// transitive dependencies, from Maven Central. Unity's own settings/base templates already register
+		/// mavenCentral(), so this needs no configuration on the consumer's side.
+		/// </summary>
+		private bool AddSdkDependency(string path)
 		{
-			var manifestPath = Path.Combine(path, "src/main/AndroidManifest.xml");
-			if (!File.Exists(manifestPath))
+			var buildGradlePath = Path.Combine(path, "build.gradle");
+			if (!File.Exists(buildGradlePath))
 			{
-				Debug.LogError("Could not find Android Manifest file.");
+				Debug.LogError($"Could not find the generated Gradle build file at {buildGradlePath}.");
 				return false;
 			}
 
-			var manifest = new XmlDocument();
-			using (var reader = new XmlTextReader(manifestPath))
-			{
-				if (!reader.Read())
-				{
-					Debug.LogError("Could not read Android Manifest file.");
-					return false;
-				}
+			var buildGradle = File.ReadAllText(buildGradlePath);
 
-				manifest.Load(reader);
-			}
+			var declaration = $"{ADGEM_ANDROID_SDK_COORDINATE}:{ADGEM_ANDROID_SDK_VERSION}";
 
-			var applicationElement = (XmlElement)manifest.SelectSingleNode("manifest/application");
-			if (applicationElement == null)
-			{
-				Debug.LogError("Could not find application node in Android Manifest.");
-				return false;
-			}
-
-			if (HasAddedNode(applicationElement))
+			// Already declared, either by a previous run of this callback or by the consumer's own template.
+			if (buildGradle.Contains(declaration))
 				return true;
 
-			AddNode(manifest, applicationElement);
-
-			using (var writer = new XmlTextWriter(manifestPath, Encoding.UTF8) { Formatting = Formatting.Indented })
+			// Unity re-exports over the previous Gradle project, so a declaration written by an older
+			// version of this callback may still be present. Rewrite it in place rather than skipping,
+			// which would silently keep building against the outdated SDK.
+			var stale = new Regex($"{Regex.Escape(ADGEM_ANDROID_SDK_COORDINATE)}:[^'\"]+");
+			if (stale.IsMatch(buildGradle))
 			{
-				manifest.Save(writer);
+				File.WriteAllText(buildGradlePath, stale.Replace(buildGradle, declaration));
+				return true;
 			}
+
+			// Anchored to column zero so that only the module's own block matches. A consumer's custom
+			// mainTemplate.gradle may open with a buildscript block, whose nested dependencies would
+			// otherwise match first and take an implementation declaration that is invalid there.
+			var dependenciesBlock = Regex.Match(buildGradle, @"^dependencies\s*\{[^\n]*\n", RegexOptions.Multiline);
+			if (!dependenciesBlock.Success)
+			{
+				Debug.LogError($"Could not find a top-level dependencies block in {buildGradlePath}.");
+				return false;
+			}
+
+			var dependency = $"    implementation '{declaration}'\n";
+			var insertAt = dependenciesBlock.Index + dependenciesBlock.Length;
+
+			File.WriteAllText(buildGradlePath, buildGradle.Insert(insertAt, dependency));
 
 			return true;
 		}
 
-		private bool HasAddedNode(XmlElement applicationElement)
+		/// <summary>
+		/// Keeps the AdGem SDK's public API from being renamed when the consumer enables minification. The
+		/// generated module already declares proguard-unity.txt in consumerProguardFiles, so rules appended
+		/// here reach the application module without touching the Gradle files.
+		/// </summary>
+		private bool AddProguardRules(string path)
 		{
-			var hasNode = false;
-
-			foreach (XmlNode childNode in applicationElement.ChildNodes)
+			var proguardPath = Path.Combine(path, PROGUARD_FILE_NAME);
+			if (!File.Exists(proguardPath))
 			{
-				if (childNode.Name != NODE_NAME)
-					continue;
-
-				var attributes = childNode.Attributes;
-				if (attributes == null || attributes.Count < 1)
-					continue;
-
-				foreach (XmlAttribute attribute in attributes)
-				{
-					if (attribute.Value != NAME_VALUE)
-						continue;
-
-					hasNode = true;
-					break;
-				}
+				Debug.LogError($"Could not find the generated ProGuard configuration at {proguardPath}.");
+				return false;
 			}
 
-			return hasNode;
-		}
+			// Already appended by a previous run of this callback.
+			if (File.ReadAllText(proguardPath).Contains(PROGUARD_RULES_MARKER))
+				return true;
 
-		private void AddNode(XmlDocument manifest, XmlElement applicationElement)
-		{
-			const string NAMESPACE = "http://schemas.android.com/apk/res/android";
+			// Unity writes the file without a trailing newline, so the rules open one of their own. The
+			// explicit LF keeps the appended lines consistent with the rest of the generated file.
+			File.AppendAllText(proguardPath, "\n" + string.Join("\n", PROGUARD_RULES) + "\n");
 
-			var node = applicationElement.AppendChild(manifest.CreateElement(NODE_NAME));
-
-			var nameAttribute = manifest.CreateAttribute("android", "name", NAMESPACE);
-			nameAttribute.Value = NAME_VALUE;
-
-			var resourceAttribute = manifest.CreateAttribute("android", "resource", NAMESPACE);
-			resourceAttribute.Value = RESOURCE_VALUE;
-
-			node.Attributes!.Append(nameAttribute);
-			node.Attributes!.Append(resourceAttribute);
-		}
-
-		private void SaveConfigXml(string path, AdGemSettings settings)
-		{
-			var configPath = Path.Combine(path, "src/main/res/xml/adgem_config.xml");
-			Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
-
-			const string CONTENT_FORMAT =
-				"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adgem-configuration\napplicationId=\"{0}\"\nofferWallEnabled=\"true\"\nlockOrientation=\"true\"\ndebuggable=\"{1}\" />";
-			var content = string.Format(CONTENT_FORMAT, settings.AppId, settings.IsDebug.ToString().ToLower());
-
-			File.WriteAllText(configPath, content);
+			return true;
 		}
 
 		[PostProcessBuild(CALLBACK_ORDER)]
@@ -146,42 +151,19 @@ namespace AdGemUnity.Editor
 			if (target != BuildTarget.iOS)
 				return;
 
-			ModifyPlist(path);
 			ModifyProject(path);
 #endif
 		}
 
 #if UNITY_IOS
-		private static void ModifyPlist(string projectPath)
-		{
-			try
-			{
-				var plistPath = Path.Combine(projectPath, "Info.plist");
-				var plist = new PlistDocument();
-				plist.ReadFromFile(plistPath);
-
-				var settings = AdGemSettings.GetInstance();
-				if (settings.AppId < 1)
-					Debug.LogError("App ID is not set in the AdGem Settings. AdGem SDK will not work correctly.");
-
-				const string APP_ID_KEY = "AdGemAppID";
-				plist.root.SetInteger(APP_ID_KEY, settings.AppId);
-
-				plist.WriteToFile(plistPath);
-			}
-			catch (Exception e)
-			{
-				Debug.LogException(e);
-			}
-		}
-
 		private static void ModifyProject(string projectPath)
 		{
 			try
 			{
 				var path = PBXProject.GetPBXProjectPath(projectPath);
+				var contents = File.ReadAllText(path);
 				var project = new PBXProject();
-				project.ReadFromString(File.ReadAllText(path));
+				project.ReadFromString(contents);
 				var target = project.GetUnityMainTargetGuid();
 
 				project.SetBuildProperty(project.GetUnityFrameworkTargetGuid(), "ENABLE_BITCODE", "NO");
@@ -190,12 +172,30 @@ namespace AdGemUnity.Editor
 				project.SetBuildProperty(project.GetUnityFrameworkTargetGuid(), "ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES",
 					"NO");
 
+				if (!contents.Contains(ADGEM_IOS_SDK_PACKAGE_URL))
+					AddSdkPackage(project, target);
+
 				project.WriteToFile(path);
 			}
 			catch (Exception e)
 			{
 				Debug.LogException(e);
 			}
+		}
+
+		/// <summary>
+		/// Declares the AdGem iOS SDK as a Swift Package so that Xcode resolves it on build. The product is
+		/// linked against UnityFramework, which compiles AdGemBridge.mm, and attached to the main target so
+		/// that Xcode embeds the dynamic framework into the application bundle.
+		/// </summary>
+		private static void AddSdkPackage(PBXProject project, string mainTargetGuid)
+		{
+			var package = project.AddRemotePackageReferenceAtVersionUpToNextMajor(ADGEM_IOS_SDK_PACKAGE_URL,
+				ADGEM_IOS_SDK_PACKAGE_VERSION);
+
+			project.AddRemotePackageFrameworkToProject(project.GetUnityFrameworkTargetGuid(),
+				ADGEM_IOS_SDK_PACKAGE_PRODUCT, package, false);
+			project.AddRemotePackageFrameworkToProject(mainTargetGuid, ADGEM_IOS_SDK_PACKAGE_PRODUCT, package, false);
 		}
 #endif
 	}

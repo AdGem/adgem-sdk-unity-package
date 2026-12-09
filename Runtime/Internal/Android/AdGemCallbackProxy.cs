@@ -3,60 +3,55 @@ using UnityEngine.Scripting;
 
 namespace AdGemUnity.Runtime
 {
+	/// <summary>
+	/// Receives the one thing OfferwallEventListener does not report: why the offer wall could not be
+	/// shown. Everything else comes through <see cref="AdGemEventListenerProxy"/>.
+	/// </summary>
 	[Preserve]
-	public class AdGemCallbackProxy : AndroidJavaProxy
+	internal class AdGemCallbackProxy : AndroidJavaProxy
 	{
-		private readonly OfferwallDelegate _offerwallDelegate;
+		private readonly AdGemEvents _events;
 
-		internal AdGemCallbackProxy(OfferwallDelegate offerwallDelegate)
-			: base("com.adgem.unitybridge.AdGemCallbackProxy")
+		internal AdGemCallbackProxy(AdGemEvents events)
+			: base("com.adgem.android.OfferwallCallback")
 		{
-			_offerwallDelegate = offerwallDelegate;
+			_events = events;
 		}
+
+		[Preserve]
+		public void onOfferwallLoadingFailed(AndroidJavaObject error)
+		{
+			// The wrapper is only valid for the duration of this call, so read it before deferring.
+			var adGemError = AndroidUtils.ToAdGemError(error);
+
+			AdGemAsyncCallbackHelper.Queue(() =>
+			{
+				_events.OnFailed.Invoke(adGemError);
+			});
+		}
+
+		// The rest of the interface, reported through the event listener instead. They have default
+		// implementations in Java, but Unity's proxy answers a method it cannot find by throwing back
+		// into the SDK, so each one still needs a body here.
 
 		[Preserve]
 		public void onOfferwallLoadingStarted()
 		{
-			AdGemAsyncCallbackHelper.Instance.Queue(() =>
-			{
-				_offerwallDelegate.OnLoadingStarted.Invoke();
-			});
 		}
 
 		[Preserve]
 		public void onOfferwallLoadingFinished()
 		{
-			AdGemAsyncCallbackHelper.Instance.Queue(() =>
-			{
-				_offerwallDelegate.OnLoadingFinished.Invoke();
-			});
-		}
-
-		[Preserve]
-		public void onOfferwallLoadingFailed(string error)
-		{
-			AdGemAsyncCallbackHelper.Instance.Queue(() =>
-			{
-				_offerwallDelegate.OnLoadingFailed.Invoke(error);
-			});
 		}
 
 		[Preserve]
 		public void onOfferwallRewardReceived(int amount)
 		{
-			AdGemAsyncCallbackHelper.Instance.Queue(() =>
-			{
-				_offerwallDelegate.OnRewardReceived.Invoke(amount);
-			});
 		}
 
 		[Preserve]
 		public void onOfferwallClosed()
 		{
-			AdGemAsyncCallbackHelper.Instance.Queue(() =>
-			{
-				_offerwallDelegate.OnClosed.Invoke();
-			});
 		}
 	}
 }
